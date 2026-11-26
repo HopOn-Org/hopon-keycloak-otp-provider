@@ -24,21 +24,22 @@ import org.jboss.logging.Logger;
 /** Ticket proof authentication; deliberately independent of password/direct grant flows. */
 public final class LoginTicketGrant extends OAuth2GrantTypeBase {
     public static final String ID = "urn:hopon:params:oauth:grant-type:login-ticket";
-    static final String CLIENT = "hopon-passenger-app";
+    static final String CLIENT = AppClients.PASSENGER;
     private static final Logger LOG = Logger.getLogger(LoginTicketGrant.class);
     enum Reason {
         CLIENT_NOT_ALLOWED, CLIENT_NOT_PUBLIC, CONSENT_REQUIRED, GRANT_DISABLED,
         LOGIN_TICKET_PARAMETER_INVALID, CODE_VERIFIER_PARAMETER_INVALID, SCOPE_INVALID,
         TICKET_UNAVAILABLE, REALM_MISMATCH, CLIENT_MISMATCH, PKCE_MISMATCH,
         USER_ID_MISSING, USER_NOT_FOUND, USER_DISABLED, PASSENGER_ROLE_NOT_CONFIGURED,
-        PASSENGER_ROLE_MISSING, REQUIRED_ACTION_VERIFY_PROFILE,
+        PASSENGER_ROLE_MISSING, DRIVER_ROLE_NOT_CONFIGURED, DRIVER_ROLE_MISSING,
+        REQUIRED_ACTION_VERIFY_PROFILE,
         USER_REQUIRED_ACTIONS, SESSION_REQUIRED_ACTIONS
     }
 
     @Override
     public Response process(Context context) {
         setContext(context);
-        if (!CLIENT.equals(client.getClientId())) throw clientRejected(Reason.CLIENT_NOT_ALLOWED);
+        if (!AppClients.supported(client.getClientId())) throw clientRejected(Reason.CLIENT_NOT_ALLOWED);
         if (!client.isPublicClient()) throw clientRejected(Reason.CLIENT_NOT_PUBLIC);
         if (client.isConsentRequired()) throw clientRejected(Reason.CONSENT_REQUIRED);
         if (!"true".equals(client.getAttribute("hopon.login-ticket.enabled"))) throw clientRejected(Reason.GRANT_DISABLED);
@@ -66,11 +67,12 @@ public final class LoginTicketGrant extends OAuth2GrantTypeBase {
         String userId = data.get("user_id");
         if (userId == null || userId.isBlank()) throw invalidGrant(Reason.USER_ID_MISSING);
         var user = session.users().getUserById(realm, userId);
-        var role = realm.getRole("PASSENGER");
+        boolean driver = AppClients.DRIVER.equals(client.getClientId());
+        var role = realm.getRole(AppClients.role(client.getClientId()));
         if (user == null) throw invalidGrant(Reason.USER_NOT_FOUND);
         if (!user.isEnabled()) throw invalidGrant(Reason.USER_DISABLED);
-        if (role == null) throw invalidGrant(Reason.PASSENGER_ROLE_NOT_CONFIGURED);
-        if (!user.hasRole(role)) throw invalidGrant(Reason.PASSENGER_ROLE_MISSING);
+        if (role == null) throw invalidGrant(driver ? Reason.DRIVER_ROLE_NOT_CONFIGURED : Reason.PASSENGER_ROLE_NOT_CONFIGURED);
+        if (!user.hasRole(role)) throw invalidGrant(driver ? Reason.DRIVER_ROLE_MISSING : Reason.PASSENGER_ROLE_MISSING);
         event.user(user).detail("auth_method", "hopon_login_ticket");
         var manager = new AuthenticationSessionManager(session);
         var auth = manager.createAuthenticationSession(realm, false).createAuthenticationSession(client);

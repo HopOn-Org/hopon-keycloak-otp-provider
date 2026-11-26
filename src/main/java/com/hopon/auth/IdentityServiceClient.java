@@ -19,8 +19,12 @@ public final class IdentityServiceClient {
     private final String internalToken;
 
     public IdentityServiceClient() {
-        String configuredUrl = System.getenv("HOPON_IDENTITY_URL");
-        String configuredToken = System.getenv("HOPON_INTERNAL_TOKEN");
+        this(System.getenv("HOPON_IDENTITY_URL"), System.getenv("HOPON_INTERNAL_TOKEN"),
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
+                        .followRedirects(HttpClient.Redirect.NEVER).build());
+    }
+
+    IdentityServiceClient(String configuredUrl, String configuredToken, HttpClient client) {
 
         if (configuredUrl == null || configuredUrl.isBlank()
                 || configuredToken == null || configuredToken.isBlank()) {
@@ -38,30 +42,31 @@ public final class IdentityServiceClient {
         this.baseUrl = configuredUrl.replaceAll("/+$", "");
         this.internalToken = configuredToken;
 
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(3))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+        this.client = client;
     }
 
     public JsonNode requestOTP(JsonNode body) throws Exception {
-        return post("/internal/auth/otp/request", body);
+        return post("/internal/auth/otp/request", body, Duration.ofSeconds(20));
     }
 
     public JsonNode verifyOTP(JsonNode body) throws Exception {
-        return post("/internal/auth/otp/verify", body);
+        return post("/internal/auth/otp/verify", body, Duration.ofSeconds(20));
     }
 
     public JsonNode registerPassenger(JsonNode body) throws Exception {
-        return post("/internal/auth/passenger/register", body);
+        return post("/internal/auth/passenger/register", body, Duration.ofSeconds(30));
     }
 
-    private JsonNode post(String path, JsonNode body) throws Exception {
+    public JsonNode registerDriver(JsonNode body) throws Exception {
+        return post("/internal/auth/driver/register", body, Duration.ofSeconds(30));
+    }
+
+    private JsonNode post(String path, JsonNode body, Duration timeout) throws Exception {
         String payload = JSON.writeValueAsString(body);
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + path))
-                .timeout(Duration.ofSeconds(8))
+                .timeout(timeout)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .header("X-HopOn-Internal-Token", internalToken)

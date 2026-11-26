@@ -4,6 +4,7 @@ Requires Docker image quay.io/keycloak/keycloak:26.8.2 (or --image).
 """
 import argparse
 import base64
+import copy
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +25,7 @@ args = parser.parse_args()
 ROOT = Path(__file__).resolve().parents[1]
 BASE = 'http://localhost:18080/realms/ticket-test'
 CLIENT = 'hopon-passenger-app'
+DRIVER = 'hopon-driver-app'
 GRANT = 'urn:hopon:params:oauth:grant-type:login-ticket'
 secret = secrets.token_urlsafe(32)
 name = 'hopon-ticket-test-' + secrets.token_hex(4)
@@ -39,10 +41,16 @@ class Identity(BaseHTTPRequestHandler):
             result = {'otp_session_id': 'fixture'}
         elif self.path == '/internal/auth/otp/verify':
             user = {'111111': 'disabled', '222222': 'no-role', '333333': 'deleted', '555555': 'incomplete'}.get(body['otp_code'], 'passenger')
+            if body.get('client_id') == DRIVER:
+                user = {'600001': 'pending-driver', '600002': 'driver-no-role',
+                        '600003': 'driver-disabled', '600004': 'driver-incomplete'}.get(body['otp_code'], 'driver')
             result = {'status': 'EXISTING', 'keycloak_user_id': user}
             if body['otp_code'] == '444444': result = {'status': 'NEW', 'registration_proof': 'test-proof'}
         elif self.path == '/internal/auth/passenger/register':
             result = {'keycloak_user_id': 'passenger'}
+        elif self.path == '/internal/auth/driver/register':
+            assert body.get('client_id') == DRIVER
+            result = {'keycloak_user_id': 'driver'}
         else:
             self.send_error(404); return
         data = json.dumps(result).encode()
@@ -60,9 +68,9 @@ def request(path, body=None, form=False, base=BASE):
     return response.status, json.loads(raw) if raw else {}
 
 def fixture(realm):
-    return {'realm': realm, 'enabled': True, 'sslRequired': 'none',
+    representation = {'realm': realm, 'enabled': True, 'sslRequired': 'none',
         'revokeRefreshToken': True, 'refreshTokenMaxReuse': 0,
-        'roles': {'realm': [{'name': 'PASSENGER'}]},
+        'roles': {'realm': [{'name': 'PASSENGER'}, {'name': 'DRIVER'}]},
         'users': [{'id': user if realm == 'ticket-test' else realm + '-' + user, 'username': user, 'enabled': user != 'disabled',
             'firstName': '' if user == 'incomplete' else 'Test', 'lastName': '' if user == 'incomplete' else 'Passenger',
             'email': None if user == 'incomplete' else user + '@example.test', 'emailVerified': True,
@@ -77,25 +85,42 @@ def fixture(realm):
                  'config': {'multivalued': 'true', 'claim.name': 'realm_access.roles', 'jsonType.label': 'String', 'access.token.claim': 'true'}}]},
             {'clientId': 'hopon-identity-api', 'enabled': True, 'protocol': 'openid-connect', 'bearerOnly': True},
             {'clientId': 'other-client', 'publicClient': True, 'protocol': 'openid-connect', 'standardFlowEnabled': True}]}
+    driver_client = copy.deepcopy(representation['clients'][0])
+    driver_client['clientId'] = DRIVER
+    representation['clients'].append(driver_client)
+    for user in ['driver', 'pending-driver', 'driver-no-role', 'driver-disabled', 'driver-incomplete']:
+        representation['users'].append({
+            'id': user if realm == 'ticket-test' else realm + '-' + user,
+            'username': user, 'enabled': user != 'driver-disabled',
+            'firstName': '' if user == 'driver-incomplete' else 'Test',
+            'lastName': '' if user == 'driver-incomplete' else 'Driver',
+            'email': None if user == 'driver-incomplete' else user + '@example.test',
+            'emailVerified': True,
+            'realmRoles': ['PASSENGER'] if user == 'driver-no-role' else ['DRIVER'],
+            'attributes': {'onboarding_status': ['PENDING' if user == 'pending-driver' else 'APPROVED']}})
+    return representation
 
 def proof():
     verifier = secrets.token_urlsafe(32)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
     return verifier, challenge
 
-def ticket(code='000000', register=False):
+def ticket(code='000000', register=False, client=CLIENT):
     verifier, challenge = proof()
-    status, data = request('/hopon-auth/otp/verify', {'otp_session_id': 'fixture', 'otp_code': code, 'code_challenge': challenge})
+    body = {'otp_session_id': 'fixture', 'otp_code': code, 'code_challenge': challenge}
+    if client != CLIENT: body['client_id'] = client
+    status, data = request('/hopon-auth/otp/verify', body)
     assert status == 200, (status, data)
     if register:
         assert data['status'] == 'NEW'
-        status, data = request('/hopon-auth/passenger/register', {'registration_proof': data['registration_proof'],
-            'first_name': 'Test', 'last_name': 'Passenger', 'code_challenge': challenge})
+        route = '/hopon-auth/driver/register' if client == DRIVER else '/hopon-auth/passenger/register'
+        status, data = request(route, {'registration_proof': data['registration_proof'],
+            'first_name': 'Test', 'last_name': 'User', 'code_challenge': challenge, 'client_id': client})
         assert status == 200, (status, data)
     return data['login_ticket'], verifier
 
-def exchange(value, verifier, **extra):
-    return request('/protocol/openid-connect/token', dict(grant_type=GRANT, client_id=CLIENT,
+def exchange(value, verifier, client=CLIENT, **extra):
+    return request('/protocol/openid-connect/token', dict(grant_type=GRANT, client_id=client,
         login_ticket=value, code_verifier=verifier, scope='openid profile', **extra), True)
 
 def invalid(result, error='invalid_grant'):
@@ -174,6 +199,39 @@ try:
         assert status == 204, (status, data)
         invalid(request('/protocol/openid-connect/token', {'grant_type': 'refresh_token', 'client_id': CLIENT, 'refresh_token': fresh['refresh_token']}, True))
         print('PASS registration, refresh rotation, refresh replay and browser-free server logout', flush=True)
+        value, verifier = ticket(client=DRIVER)
+        status, driver_tokens = exchange(value, verifier, client=DRIVER)
+        assert status == 200, (status, driver_tokens)
+        claims = decode(driver_tokens['access_token'])
+        assert 'DRIVER' in claims['realm_access']['roles']
+        assert 'hopon-identity-api' in claims['aud']
+        assert decode(driver_tokens['id_token'])['aud'] == DRIVER
+        invalid(exchange(value, verifier, client=DRIVER))
+        value, verifier = ticket('600001', client=DRIVER)
+        assert exchange(value, verifier, client=DRIVER)[0] == 200
+        for code in ['600002', '600003', '600004']:
+            value, verifier = ticket(code, client=DRIVER)
+            invalid(exchange(value, verifier, client=DRIVER))
+        value, verifier = ticket(client=DRIVER)
+        invalid(exchange(value, verifier, client=CLIENT))
+        invalid(exchange(value, verifier, client=DRIVER))
+        value, verifier = ticket()
+        invalid(exchange(value, verifier, client=DRIVER))
+        value, verifier = ticket('444444', register=True, client=DRIVER)
+        assert exchange(value, verifier, client=DRIVER)[0] == 200
+        status, driver_refreshed = request('/protocol/openid-connect/token', {
+            'grant_type': 'refresh_token', 'client_id': DRIVER,
+            'refresh_token': driver_tokens['refresh_token']}, True)
+        assert status == 200, (status, driver_refreshed)
+        assert driver_refreshed['refresh_token'] != driver_tokens['refresh_token']
+        value, verifier = ticket(client=DRIVER)
+        _, driver_session = exchange(value, verifier, client=DRIVER)
+        status, data = request('/protocol/openid-connect/logout', {
+            'client_id': DRIVER, 'refresh_token': driver_session['refresh_token']}, True)
+        assert status == 204, (status, data)
+        invalid(request('/protocol/openid-connect/token', {'grant_type': 'refresh_token',
+            'client_id': DRIVER, 'refresh_token': driver_session['refresh_token']}, True))
+        print('PASS driver tokens, pending login, role/client boundaries, registration, refresh and logout', flush=True)
         value, verifier = ticket()
         print('Waiting 62 seconds to verify actual ticket-store expiry...', flush=True)
         time.sleep(62)

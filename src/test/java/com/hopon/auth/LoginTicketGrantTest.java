@@ -124,4 +124,26 @@ class LoginTicketGrantTest {
                 LoginTicketGrant.requiredActionReason(Set.of(), Set.of("UPDATE_PASSWORD")));
         assertNull(LoginTicketGrant.requiredActionReason(Set.of(), Set.of()));
     }
+
+    @Test void driverAndPassengerTicketsCannotBeExchangedAcrossClients() {
+        when(client.getClientId()).thenReturn(AppClients.DRIVER);
+        rejected();
+        verify(event).detail("hopon_ticket_reason", "CLIENT_MISMATCH");
+        when(client.getClientId()).thenReturn(AppClients.PASSENGER);
+        ticket.put("client_id", AppClients.DRIVER);
+        rejected();
+    }
+
+    @Test void driverRoleFailuresHaveSafeDiagnostics() {
+        when(client.getClientId()).thenReturn(AppClients.DRIVER);
+        ticket.put("client_id", AppClients.DRIVER);
+        var user = mock(UserModel.class);
+        when(session.users().getUserById(realm, "user")).thenReturn(user);
+        when(user.isEnabled()).thenReturn(true);
+        assertEquals("Invalid or expired login ticket", rejected().getErrorDescription());
+        verify(event).detail("hopon_ticket_reason", "DRIVER_ROLE_NOT_CONFIGURED");
+        when(realm.getRole("DRIVER")).thenReturn(mock(RoleModel.class));
+        rejected();
+        verify(event).detail("hopon_ticket_reason", "DRIVER_ROLE_MISSING");
+    }
 }

@@ -19,12 +19,17 @@ import org.keycloak.models.KeycloakSession;
 public class HopOnAuthResource {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String PASSENGER_CLIENT = "hopon-passenger-app";
 
     private final KeycloakSession session;
+    private final IdentityServiceClient identityClient;
 
     public HopOnAuthResource(KeycloakSession session) {
+        this(session, null);
+    }
+
+    HopOnAuthResource(KeycloakSession session, IdentityServiceClient identityClient) {
         this.session = session;
+        this.identityClient = identityClient;
     }
 
     @POST
@@ -33,11 +38,13 @@ public class HopOnAuthResource {
         try {
             JsonNode body = parse(raw);
 
+            String clientId = client(body, AppClients.PASSENGER);
+
             String phone = required(body, "phone_number");
 
             ObjectNode request = JSON.createObjectNode();
             request.put("phone_number", phone);
-            request.put("client_id", PASSENGER_CLIENT);
+            request.put("client_id", clientId);
 
             JsonNode result = identity().requestOTP(request);
 
@@ -52,6 +59,7 @@ public class HopOnAuthResource {
     public Response verifyOTP(String raw) {
         try {
             JsonNode body = parse(raw);
+            String clientId = client(body, AppClients.PASSENGER);
 
             String sessionId = required(body, "otp_session_id");
             String code = required(body, "otp_code");
@@ -64,7 +72,7 @@ public class HopOnAuthResource {
             ObjectNode request = JSON.createObjectNode();
             request.put("otp_session_id", sessionId);
             request.put("otp_code", code);
-            request.put("client_id", PASSENGER_CLIENT);
+            request.put("client_id", clientId);
 
             JsonNode result = identity().verifyOTP(request);
 
@@ -76,7 +84,7 @@ public class HopOnAuthResource {
                 String ticket = LoginTickets.create(
                         session,
                         session.getContext().getRealm().getId(),
-                        PASSENGER_CLIENT,
+                        clientId,
                         userId,
                         challenge
                 );
@@ -109,8 +117,22 @@ public class HopOnAuthResource {
     @POST
     @Path("passenger/register")
     public Response registerPassenger(String raw) {
+        return register(raw, AppClients.PASSENGER);
+    }
+
+    @POST
+    @Path("driver/register")
+    public Response registerDriver(String raw) {
+        return register(raw, AppClients.DRIVER);
+    }
+
+    private Response register(String raw, String expectedClient) {
         try {
             JsonNode body = parse(raw);
+            String clientId = client(body, expectedClient);
+            if (!expectedClient.equals(clientId)) {
+                throw new IllegalArgumentException("Registration client mismatch");
+            }
 
             String proof = required(body, "registration_proof");
             String firstName = required(body, "first_name");
@@ -125,19 +147,23 @@ public class HopOnAuthResource {
             request.put("registration_proof", proof);
             request.put("first_name", firstName);
             request.put("last_name", lastName);
-            request.put("client_id", PASSENGER_CLIENT);
+            request.put("client_id", clientId);
 
             if (body.hasNonNull("email")) {
+                if (!body.get("email").isTextual()) {
+                    throw new IllegalArgumentException("Invalid email");
+                }
                 request.put("email", body.get("email").asText());
             }
 
-            JsonNode result = identity().registerPassenger(request);
+            JsonNode result = AppClients.DRIVER.equals(clientId)
+                    ? identity().registerDriver(request) : identity().registerPassenger(request);
             String userId = required(result, "keycloak_user_id");
 
             String ticket = LoginTickets.create(
                     session,
                     session.getContext().getRealm().getId(),
-                    PASSENGER_CLIENT,
+                    clientId,
                     userId,
                     challenge
             );
@@ -155,7 +181,19 @@ public class HopOnAuthResource {
     }
 
     private IdentityServiceClient identity() {
-        return new IdentityServiceClient();
+        return identityClient == null ? new IdentityServiceClient() : identityClient;
+    }
+
+    private String client(JsonNode body, String fallback) {
+        String clientId = body.has("client_id") ? required(body, "client_id") : fallback;
+        if (!AppClients.supported(clientId)) {
+            throw new IllegalArgumentException("Unsupported application client");
+        }
+        var model = session.clients().getClientByClientId(session.getContext().getRealm(), clientId);
+        if (model == null || !model.isEnabled() || !model.isPublicClient()) {
+            throw new IllegalArgumentException("Application client unavailable");
+        }
+        return clientId;
     }
 
     private JsonNode parse(String raw) throws Exception {

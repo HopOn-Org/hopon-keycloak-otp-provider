@@ -16,8 +16,6 @@ import java.util.Objects;
 
 public class PhoneOTPAuthenticator implements Authenticator {
 
-    private static final String PASSENGER_CLIENT = "hopon-passenger-app";
-    private static final String PASSENGER_ROLE = "PASSENGER";
     private static final String TICKET_PREFIX = "hopon:";
 
     @Override
@@ -26,8 +24,9 @@ public class PhoneOTPAuthenticator implements Authenticator {
         AuthenticationSessionModel authSession =
                 context.getAuthenticationSession();
 
-        if (!PASSENGER_CLIENT.equals(
-                authSession.getClient().getClientId())) {
+        String clientId = authSession.getClient().getClientId();
+        String requiredRole = AppClients.role(clientId);
+        if (requiredRole == null) {
             reject(context);
             return;
         }
@@ -70,7 +69,7 @@ public class PhoneOTPAuthenticator implements Authenticator {
                 context.getRealm().getId())
                 || !Objects.equals(
                 data.get("client_id"),
-                PASSENGER_CLIENT)
+                clientId)
                 || !Objects.equals(
                 data.get("code_challenge"),
                 codeChallenge)) {
@@ -95,11 +94,9 @@ public class PhoneOTPAuthenticator implements Authenticator {
             return;
         }
 
-        RoleModel passengerRole = context.getRealm()
-                .getRole(PASSENGER_ROLE);
+        RoleModel applicationRole = context.getRealm().getRole(requiredRole);
 
-        if (passengerRole == null
-                || !user.hasRole(passengerRole)) {
+        if (applicationRole == null || !user.hasRole(applicationRole)) {
             reject(context);
             return;
         }

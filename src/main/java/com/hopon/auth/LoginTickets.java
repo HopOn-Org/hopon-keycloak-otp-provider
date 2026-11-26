@@ -32,6 +32,8 @@ public final class LoginTickets {
             String codeChallenge
     ) {
         if (!validChallenge(codeChallenge)
+                || !AppClients.supported(clientId)
+                || realmId == null || realmId.isBlank()
                 || keycloakUserId == null
                 || keycloakUserId.isBlank()) {
             throw new IllegalArgumentException("Invalid login ticket data");

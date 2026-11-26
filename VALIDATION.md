@@ -1,5 +1,29 @@
 # Validation — 20 November 2026
 
+## Driver SPI update - 23 November 2026
+
+* Maven `verify`: **27 tests passed**, no failures/errors. Coverage includes
+  driver/passenger REST routing, client-bound ticket issuance, both browser role
+  checks, cross-client grant rejection, safe diagnostics and Identity HTTP deadlines.
+* Isolated real Keycloak **26.8.2** integration passed passenger and driver access,
+  ID and refresh token issuance, audience/role claims, driver registration,
+  pending-driver login, refresh rotation/logout, client/realm/PKCE boundaries,
+  concurrent single-use consumption, account/role/required-action rejection,
+  replay protection and actual ticket expiry after 62 seconds.
+* Identity responses/users were synthetic fixtures; the live Go backend, Neon,
+  running development Keycloak realm and actual user accounts were not modified.
+* Both existing browser authentication and the custom ticket grant support the
+  two allowlisted public mobile clients. No admin-approval check was added to
+  authentication; ride eligibility remains in the Identity/ride-service boundary.
+* OTP HTTP calls now allow 20 seconds, and registration 30 seconds, to outlive
+  the Go handler deadlines. The previous fixed eight-second deadline was shorter
+  than valid Go processing time.
+* Build artifact: `target/hopon-keycloak-otp-provider-1.0.0.jar`. Deployment is
+  separate: install/rebuild/restart Keycloak and configure `hopon-driver-app`
+  with the documented public-client attributes, scopes and audience mapping.
+
+## Earlier validation
+
 * Installed server and build dependencies: Keycloak **26.8.2**.
 * Maven package/security tests: **11 passed**, zero failures/errors.
 * Passenger `npm run test:auth`: **40 passed**.

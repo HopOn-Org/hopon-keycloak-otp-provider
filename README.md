@@ -3,7 +3,71 @@
 Targets **Keycloak 26.8.2**, Java 21. The `oauth2-grant-type` SPI is internal:
 recompile and rerun the integration suite before upgrading Keycloak.
 
-## Browser-free passenger login
+## Driver support
+
+The provider supports `hopon-passenger-app` and `hopon-driver-app`. Existing
+passenger calls without `client_id` retain their passenger default. Driver calls
+must pass `client_id: "hopon-driver-app"` to the shared OTP endpoints:
+
+```http
+POST /realms/hopon/hopon-auth/otp/request
+Content-Type: application/json
+
+{"phone_number":"+94771234567","client_id":"hopon-driver-app"}
+```
+
+```http
+POST /realms/hopon/hopon-auth/otp/verify
+Content-Type: application/json
+
+{"otp_session_id":"<uuid>","otp_code":"123456","code_challenge":"<S256-challenge>","client_id":"hopon-driver-app"}
+```
+
+Existing drivers receive an EXISTING response with a 60-second `login_ticket`.
+New drivers receive a NEW response with a registration proof. Register them with:
+
+```http
+POST /realms/hopon/hopon-auth/driver/register
+Content-Type: application/json
+
+{"registration_proof":"<proof>","first_name":"First","last_name":"Driver","email":"optional@example.com","code_challenge":"<same-S256-challenge>","client_id":"hopon-driver-app"}
+```
+
+Successful registration returns REGISTERED, `login_ticket`, and `expires_in: 60`.
+The driver registration route pins the driver client; the passenger route pins
+the passenger client and rejects a mismatched explicit client ID. Requests for
+unknown, disabled or confidential application clients are rejected before calling
+the Identity service. Driver registration is forwarded to
+`/internal/auth/driver/register`; OTP request/verification use the existing shared
+Go endpoints with the selected client ID. Go migration 12 must be applied first.
+
+Exchange the ticket at the normal token endpoint using the existing custom grant
+and original PKCE verifier, with `client_id=hopon-driver-app`. Refresh and logout
+also use that same driver client ID. Tickets are bound to the realm, exact client
+and PKCE challenge: driver/passenger tickets cannot be exchanged across apps.
+Both browser authentication and browser-free grants require the role matching
+the client (DRIVER or PASSENGER), preserve required-action checks, and consume
+tickets once. Optional email in the Go API must match the realm's profile policy;
+if Keycloak requires email, collect it before login rather than bypassing its
+required actions.
+
+Drivers receive DRIVER for onboarding access, including while PENDING, REJECTED,
+SUSPENDED or EXPIRED at the driver-profile level. Disabled Keycloak users remain
+blocked. Driver approval is checked by the Go service's current eligibility API,
+not by this SPI or by the DRIVER role alone. After login, load
+`GET /api/v1/drivers/me`; ride services must check the internal eligibility API.
+
+Configure the enabled **public** `hopon-driver-app` client with the same audience,
+PKCE, refresh, browser flow and `hopon.login-ticket.enabled=true` settings below.
+Ensure the DRIVER realm role exists. Public application clients have no service
+account/client secret; keep `HOPON_INTERNAL_TOKEN` only on Keycloak and the Go
+service. No realm/client configuration is automatically changed by the provider.
+
+The Identity HTTP timeout is now 20 seconds for OTP calls and 30 seconds for
+registration, exceeding the Go service's 15/20-second deadlines. The previous
+eight-second timeout could interrupt otherwise valid registration work.
+
+## Browser-free passenger and driver login
 
 OTP request/verification and registration remain unchanged. Generate a cryptographically
 random RFC 7636 verifier (43–128 unreserved ASCII characters) and its base64url, unpadded
@@ -56,7 +120,7 @@ Errors are OAuth JSON, e.g. `{"error":"invalid_grant","error_description":"Inval
 | HTTP | error | Meaning / app action |
 | --- | --- | --- |
 | 400 | `invalid_request` | Missing/blank/repeated required form parameter; restart verification. |
-| 400 | `invalid_grant` | Invalid, expired, consumed, incorrectly bound ticket/proof, disabled/missing user, missing PASSENGER role, or outstanding required actions; restart verification. |
+| 400 | `invalid_grant` | Invalid, expired, consumed, incorrectly bound ticket/proof, disabled/missing user, missing application role, or outstanding required actions; restart verification. |
 | 400 | `invalid_scope` | Request `openid profile`; offline access is deliberately unavailable. |
 | 400 | `unauthorized_client` | Grant not enabled for this public passenger client, or interactive consent configured; fix server config. |
 | 400/401 | `invalid_client` | Token endpoint client validation failed. |
@@ -67,7 +131,7 @@ provider runs. Failures never include ticket values or account details.
 
 ## Client and realm configuration
 
-* `hopon-passenger-app`: OIDC **public client**, Client authentication OFF. No app secret.
+* `hopon-passenger-app` and `hopon-driver-app`: OIDC **public clients**, Client authentication OFF. No app secrets.
 * Set client attribute `hopon.login-ticket.enabled` to string `true` to explicitly opt in.
 * Keep Standard flow ON and existing browser flow binding/redirects to preserve browser login.
 * Keep Direct access grants OFF; service accounts and implicit flow OFF.
