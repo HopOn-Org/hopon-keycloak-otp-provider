@@ -1,3 +1,9 @@
 target/
 __pycache__/
 *.pyc
+.env
+.env.*
+!.env.example
+target/
+*.tar
+*.log
